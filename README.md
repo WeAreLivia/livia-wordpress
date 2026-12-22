@@ -83,22 +83,24 @@ define( 'LIVIA_PUBLIC_URL', 'https://...' );  // Address visitors' browsers load
 
 ## Local development
 
-Tools: Node.js 24, Docker. PHP runs in the containers of
+For Codex and Claude Code, see [AGENTS.md](AGENTS.md).
+
+Use Node.js 24 and Docker. The zip checks require Bash, `tar`, `zip` and a Git checkout
+where `git archive HEAD` can read the committed files. PHP runs in the containers of
 [`@wordpress/env`](https://developer.wordpress.org/block-editor/reference-guides/packages/packages-env/).
+Run the commands from the repository root.
 
 ```bash
-npm ci
+set -e
+npm ci --ignore-scripts
 npm run build                 # blocks, editor panel and booking window, from src/ to build/
-npx wp-env start              # WordPress at http://localhost:8890 (admin / password)
-npx wp-env run tests-cli --env-cwd=wp-content/plugins/livia-wordpress composer install
-npx wp-env stop
-npm run test:js               # decisions of the booking window, with Node's test runner
+npm run test:js               # booking decisions and zip checks
 npm run zip                   # writes dist/livia-<version>.zip (after npm run build)
 ```
 
-`.wp-env.json` runs WordPress 7.1 with PHP 8.3 and Elementor, and points the plugin to a Livia chat backend on
-`localhost:3000`. To run the oldest supported versions, create a `.wp-env.override.json` (ignored by git) before
-`npx wp-env start`:
+Use test data and verify the service and browser URLs in `.wp-env.json` before connecting a site.
+The default test setup includes Elementor. To run the oldest supported versions without it, create a
+`.wp-env.override.json` (ignored by git) before starting wp-env:
 
 ```json
 { "core": "WordPress/WordPress#6.5-branch", "phpVersion": "7.4", "plugins": [ "." ] }
@@ -106,32 +108,47 @@ npm run zip                   # writes dist/livia-<version>.zip (after npm run b
 
 ### Checks
 
+After the build, run this Bash script in a dedicated checkout with no wp-env instance running.
+wp-env mounts the plugin under the checkout's directory name, which can differ between worktrees.
+
 ```bash
+set -eu
+plugin="wp-content/plugins/$(basename "$PWD")"
+trap 'npx wp-env stop' EXIT
+npx wp-env start --auto-port
+npx wp-env run tests-cli --env-cwd="$plugin" composer install --no-interaction --no-progress
 # Coding standards (WordPress Coding Standards, PHP 7.4+ compatibility)
-npx wp-env run tests-cli --env-cwd=wp-content/plugins/livia-wordpress vendor/bin/phpcs
+npx wp-env run tests-cli --env-cwd="$plugin" vendor/bin/phpcs
 # Unit tests
-npx wp-env run tests-cli --env-cwd=wp-content/plugins/livia-wordpress vendor/bin/phpunit -c phpunit-unit.xml.dist
+npx wp-env run tests-cli --env-cwd="$plugin" vendor/bin/phpunit -c phpunit-unit.xml.dist
 # Integration tests (Livia faked through the pre_http_request filter)
-npx wp-env run tests-cli --env-cwd=wp-content/plugins/livia-wordpress vendor/bin/phpunit -c phpunit-integration.xml.dist
-# Multisite, then with Elementor loaded
-npx wp-env run tests-cli --env-cwd=wp-content/plugins/livia-wordpress env WP_MULTISITE=1 vendor/bin/phpunit -c phpunit-integration.xml.dist
-npx wp-env run tests-cli --env-cwd=wp-content/plugins/livia-wordpress env LIVIA_TEST_ELEMENTOR=1 vendor/bin/phpunit -c phpunit-integration.xml.dist
+npx wp-env run tests-cli --env-cwd="$plugin" vendor/bin/phpunit -c phpunit-integration.xml.dist
+npx wp-env run tests-cli --env-cwd="$plugin" env WP_MULTISITE=1 vendor/bin/phpunit -c phpunit-integration.xml.dist
+# Only with the default setup. Omit this line for the older versions above.
+npx wp-env run tests-cli --env-cwd="$plugin" env LIVIA_TEST_ELEMENTOR=1 vendor/bin/phpunit -c phpunit-integration.xml.dist
 ```
 
-The CI (`.github/workflows/ci.yml`) runs these checks under WordPress 6.5 with PHP 7.4 and WordPress 7.1 with
-PHP 8.3 (the Elementor run under WordPress 7.1 only), and builds the zip.
+The [CI workflow](.github/workflows/ci.yml) defines the WordPress and PHP integration matrix.
+It runs PHPCS, PHP syntax checks and unit tests separately, and builds the zip.
 
 ### Translations
 
-Source strings are in English; the French translation is `languages/livia-fr_FR.po`. With wp-env started and the
-scripts built, `npm run i18n` updates `livia.pot` and `livia-fr_FR.po` and compiles the translations. Translate the new
-entries, then run it again.
+Source strings are in English. After the JavaScript build, start wp-env with `npx wp-env start --auto-port`.
+Run `npm run i18n` to update `languages/livia.pot` and `languages/livia-fr_FR.po` and compile the translations.
+Translate the new entries, then run it again. Stop wp-env with `npx wp-env stop` when done, even on failure.
 
 ## Publishing a version
 
 1. Set the new version in `livia.php` (the `Version` header and `LIVIA_VERSION`) and as `Stable tag` in `readme.txt`.
-2. Merge to `main`, then push a tag `v<version>` on that commit.
-3. The Release workflow (`.github/workflows/release.yml`) builds `livia-<version>.zip` in a job without any secret,
+   Add release notes under a `## <version>` heading in [CHANGELOG.md](CHANGELOG.md), without the `v` prefix.
+   The release job rejects missing or empty notes.
+2. Run the [development checks](#local-development) and verify the zip with
+   `node bin/check-zip.mjs dist/livia-<version>.zip` against the committed files of the release candidate.
+3. After the merge and approval to publish, fetch `origin/main` and verify its full commit SHA against the approved
+   revision. Verify the commit signature separately and check that `v<version>` is free on the remote.
+   Create a signed tag on that exact commit with
+   `git tag -s -m`, verify it with `git verify-tag` and push only that tag. Stop on any failure.
+4. The [Release workflow](.github/workflows/release.yml) builds `livia-<version>.zip` in a job without any secret,
    then, in a second job that installs and builds nothing, checks the zip against the tag (`bin/check-zip.mjs`),
    signs it (`bin/sign-zip.mjs`) and attaches the zip and `livia-<version>.zip.sig` (its detached Ed25519 signature,
    base64) to the GitHub release of the tag. It stops at the first check that fails: the reasons are in
